@@ -47,6 +47,8 @@
 #include "ota_manager.h"
 #include "secrets.h"
 
+#include "esp_system.h"
+#include "esp_ota_ops.h"
 #include "mqtt_client.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"   // esp_get_free_heap_size(), used in the heartbeat payload
@@ -154,6 +156,7 @@ static void ota_update_task(void *pvParameters)
         "http://nyit-ucm.nycmesh.net/ota/ucm-node.bin";
     
     ESP_LOGI(TAG, "OTA task started");
+    mqtt_manager_publish_event("ota_started", firmware_url);
 
     esp_err_t ota_result =
         ota_manager_update(firmware_url);
@@ -207,6 +210,16 @@ static void mqtt_event_handler(void *handler_args,
         ESP_LOGI(TAG, "Subscribed to %s", topic);
 
         publish_online_status();
+
+        static bool s_boot_reported = false;
+        if (!s_boot_reported) {
+            s_boot_reported = true;
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%s, %s",
+                    reset_reason_str(esp_reset_reason()),
+                    esp_ota_get_running_partition()->label);
+            mqtt_manager_publish_event("boot", detail);
+        }
         break;
 
 
@@ -236,10 +249,12 @@ static void mqtt_event_handler(void *handler_args,
                 provision_command,
                 provision_command_len) == 0) {
 
-            ESP_LOGW(TAG, "Provision command received");
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "Provision command ignored: update in progress");
+                mqtt_manager_publish_event("provision", "command ignored: update in progress");  (before the delay)
             } else {
+                ESP_LOGW(TAG, "Provision command received");
+                mqtt_manager_publish_event("provision", "command received");  (before the delay)
                 app_wifi_prov_reset_credentials();
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 esp_restart();
@@ -267,7 +282,9 @@ static void mqtt_event_handler(void *handler_args,
 
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "OTA command ignored: update in progress");
+                mqtt_manager_publish_event("ota_command", "ignored: update already in progress");
             } else {
+                mqtt_manager_publish_event("ota_command", "accepted");
                 BaseType_t task_result =
                 xTaskCreate(
                     ota_update_task,
@@ -301,11 +318,12 @@ static void mqtt_event_handler(void *handler_args,
                 restart_command,
                 restart_command_len) == 0) {
 
-            ESP_LOGW(TAG, "Restart command received");
-
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "Restart command ignored: update in progress");
+                mqtt_manager_publish_event("restart", "command ignored: update in progress");
             } else {
+                ESP_LOGW(TAG, "Restart command received");
+                mqtt_manager_publish_event("restart", "command received");
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 esp_restart();
             }
@@ -369,6 +387,8 @@ esp_err_t mqtt_manager_start(const char *node_id)
         .session.last_will.qos = 1,
         .session.last_will.retain = 1,
     };
+
+    ota_manager_set_event_cb(mqtt_manager_publish_event);
 
     mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
 
@@ -577,4 +597,33 @@ esp_err_t mqtt_manager_publish_heartbeat(sen54_data_t *data)
     ESP_LOGI(TAG, "Heartbeat: %s", payload);
 
     return ESP_OK;
+}
+
+void mqtt_manager_publish_event(const char *event, const char *detail)
+{
+    if (!mqtt_client) return;
+
+    char topic[64];
+    char payload[224];
+    snprintf(topic, sizeof(topic), "ucm/node-%s/event", s_node_id);
+    snprintf(payload, sizeof(payload),
+             "{\"node\":\"%s\",\"event\":\"%s\",\"detail\":\"%s\",\"uptime_s\":%lld}",
+             s_node_id, event, detail ? detail : "",
+             (long long)(esp_timer_get_time() / 1000000));
+
+    esp_mqtt_client_publish(mqtt_client, topic, payload, 0, 1, 1);
+}
+
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "power_on";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default:               return "other";
+    }
 }

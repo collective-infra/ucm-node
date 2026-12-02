@@ -28,6 +28,8 @@
  * This preserves the ESP-IDF rollback mechanism.
  */
 
+#include <stdio.h>
+
 #include "ota_manager.h"
 
 #include "freertos/FreeRTOS.h"
@@ -250,10 +252,7 @@ esp_err_t do_http_update(const char *firmware_url)
     esp_err_t err = esp_http_client_open(client, 0);
 
     if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "Failed to open OTA connection: %s",
-                 esp_err_to_name(err));
-
+        ota_fail("Failed to open OTA connection", err);
         esp_http_client_cleanup(client);
         return err;
     }
@@ -294,7 +293,8 @@ esp_err_t do_http_update(const char *firmware_url)
 
     int status = esp_http_client_get_status_code(client);
     if (status != 200) {
-        ESP_LOGE(TAG, "Unexpected HTTP status: %d", status);
+        ESP_LOGE(TAG, "Unexpected HTTP status: %d", status); // current
+        ota_fail("Unexpected HTTP status", ESP_FAIL); // new
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
         return ESP_FAIL;
@@ -312,10 +312,7 @@ esp_err_t do_http_update(const char *firmware_url)
     );
 
     if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "esp_ota_begin failed: %s",
-                 esp_err_to_name(err));
-
+        ota_fail("esp_ota_begin failed", err);
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
 
@@ -361,13 +358,8 @@ esp_err_t do_http_update(const char *firmware_url)
         );
 
         if (err != ESP_OK) {
-
-            ESP_LOGE(TAG,
-                     "esp_ota_write failed: %s",
-                     esp_err_to_name(err));
-
+            ota_fail("esp_ota_write failed", err);
             esp_ota_abort(ota_handle);
-
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
 
@@ -426,11 +418,7 @@ esp_err_t do_http_update(const char *firmware_url)
     err = esp_ota_set_boot_partition(update_partition);
 
     if (err != ESP_OK) {
-
-        ESP_LOGE(TAG,
-                 "Failed to set OTA boot partition: %s",
-                 esp_err_to_name(err));
-
+        ota_fail("Failed to set OTA boot partition", err);
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
 
@@ -446,6 +434,8 @@ esp_err_t do_http_update(const char *firmware_url)
 
     ESP_LOGI(TAG, "OTA update successful");
     ESP_LOGI(TAG, "Restarting into new firmware...");
+
+    ota_manager_report("ota_reboot", update_partition->label);
 
     vTaskDelay(pdMS_TO_TICKS(1000));
 
@@ -469,4 +459,21 @@ esp_err_t ota_manager_update(const char *firmware_url)
 
     ota_manager_end();   // only reached on failure; success restarts the device
     return err;
+}
+
+static ota_event_cb_t s_event_cb = NULL;
+
+void ota_manager_set_event_cb(ota_event_cb_t cb) { s_event_cb = cb; }
+
+void ota_manager_report(const char *event, const char *detail)
+{
+    if (s_event_cb) s_event_cb(event, detail ? detail : "");
+}
+
+static void ota_fail(const char *what, esp_err_t err)
+{
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s: %s", what, esp_err_to_name(err));
+    ESP_LOGE(TAG, "%s", detail);
+    ota_manager_report("ota_error", detail);
 }

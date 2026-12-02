@@ -13,4 +13,8 @@ bool ota_manager_try_begin(void);
 void ota_manager_end(void);
 bool ota_manager_is_busy(void);
 
+typedef void (*ota_event_cb_t)(const char *event, const char *detail);
+void ota_manager_set_event_cb(ota_event_cb_t cb);
+void ota_manager_report(const char *event, const char *detail);
+
 #endif // OTA_MANAGER_H
