@@ -95,6 +95,19 @@ static char s_node_id[32];
 static char s_status_topic[64];
 static char s_lwt_payload[96];
 
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "power_on";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default:               return "other";
+    }
+}
 
 /**
  * @brief Publishes a retained "online" presence message for this node.
@@ -612,18 +625,4 @@ void mqtt_manager_publish_event(const char *event, const char *detail)
              (long long)(esp_timer_get_time() / 1000000));
 
     esp_mqtt_client_publish(mqtt_client, topic, payload, 0, 1, 1);
-}
-
-static const char *reset_reason_str(esp_reset_reason_t r)
-{
-    switch (r) {
-    case ESP_RST_POWERON:  return "power_on";
-    case ESP_RST_SW:       return "software";
-    case ESP_RST_PANIC:    return "panic";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT:      return "watchdog";
-    case ESP_RST_BROWNOUT: return "brownout";
-    default:               return "other";
-    }
 }
