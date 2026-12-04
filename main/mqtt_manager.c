@@ -264,10 +264,10 @@ static void mqtt_event_handler(void *handler_args,
 
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "Provision command ignored: update in progress");
-                mqtt_manager_publish_event("provision", "command ignored: update in progress");  (before the delay)
+                mqtt_manager_publish_event("provision", "command ignored: update in progress");
             } else {
                 ESP_LOGW(TAG, "Provision command received");
-                mqtt_manager_publish_event("provision", "command received");  (before the delay)
+                mqtt_manager_publish_event("provision", "command received");
                 app_wifi_prov_reset_credentials();
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 esp_restart();
