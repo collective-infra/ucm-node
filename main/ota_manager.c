@@ -64,6 +64,16 @@ bool ota_manager_try_begin(void)
 void ota_manager_end(void)     { atomic_store(&s_busy, false); }
 bool ota_manager_is_busy(void) { return atomic_load(&s_busy); }
 
+static char s_node_id[32] = "unknown";
+
+void ota_manager_set_node_id(const char *node_id)
+{
+    if (node_id && node_id[0]) {
+        strncpy(s_node_id, node_id, sizeof(s_node_id) - 1);
+        s_node_id[sizeof(s_node_id) - 1] = '\0';
+    }
+}
+
 
 /**
  * @brief Initialize the OTA manager and report the current boot state.
@@ -259,11 +269,14 @@ static esp_err_t do_http_update(const char *firmware_url)
      * This is intentionally HTTP for the current local UCM-HUB test.
      * HTTPS can be added later with proper server verification.
      */
+    char user_agent[96];
+    snprintf(user_agent, sizeof(user_agent), "Node-%s (%s)", s_node_id, FW_COMMIT_HASH);
+
     esp_http_client_config_t http_config = {
         .url = firmware_url,
         .timeout_ms = 10000,
         .keep_alive_enable = true,
-        .user_agent = "UCM-Node (" FW_COMMIT_HASH ")",
+        .user_agent = user_agent,
     };
 
     esp_http_client_handle_t client =

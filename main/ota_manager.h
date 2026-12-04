@@ -15,7 +15,7 @@ bool ota_manager_try_begin(void);
 void ota_manager_end(void);
 bool ota_manager_is_busy(void);
 
-
+void ota_manager_set_node_id(const char *node_id);
 void ota_manager_set_event_cb(ota_event_cb_t cb);
 void ota_manager_report(const char *event, const char *detail);
 
