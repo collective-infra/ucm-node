@@ -38,6 +38,9 @@
 #include "esp_log.h"
 #include "esp_http_client.h"
 
+#include <string.h>
+#include <stdarg.h>
+
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -180,6 +183,31 @@ esp_err_t ota_manager_confirm_running_image(void)
     return ESP_OK;
 }
 
+static ota_event_cb_t s_event_cb = NULL;
+
+void ota_manager_set_event_cb(ota_event_cb_t cb) { s_event_cb = cb; }
+
+void ota_manager_report(const char *event, const char *detail)
+{
+    if (s_event_cb) s_event_cb(event, detail ? detail : "");
+}
+
+static void ota_error(const char *fmt, ...)
+{
+    char detail[96];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(detail, sizeof(detail), fmt, ap);
+    va_end(ap);
+    ESP_LOGE(TAG, "%s", detail);
+    ota_manager_report("ota_error", detail);
+}
+
+static void ota_fail(const char *what, esp_err_t err)
+{
+    ota_error("%s: %s", what, esp_err_to_name(err));
+}
+
 /**
  * @brief Download and install a new firmware image.
  *
@@ -197,10 +225,10 @@ esp_err_t ota_manager_confirm_running_image(void)
  *         next boot partition was selected. Normally the device restarts
  *         immediately after a successful update.
  */
-esp_err_t do_http_update(const char *firmware_url)
+static esp_err_t do_http_update(const char *firmware_url)
 {
     if (firmware_url == NULL || firmware_url[0] == '\0') {
-        ESP_LOGE(TAG, "OTA firmware URL is empty");
+        ota_error("OTA firmware URL is empty");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -214,7 +242,7 @@ esp_err_t do_http_update(const char *firmware_url)
         esp_ota_get_next_update_partition(NULL);
 
     if (update_partition == NULL) {
-        ESP_LOGE(TAG, "No OTA update partition available");
+        ota_error("No OTA update partition available");
         return ESP_FAIL;
     }
 
@@ -242,7 +270,7 @@ esp_err_t do_http_update(const char *firmware_url)
         esp_http_client_init(&http_config);
 
     if (client == NULL) {
-        ESP_LOGE(TAG, "Failed to initialize HTTP client");
+        ota_error("Failed to initialize HTTP client");
         return ESP_FAIL;
     }
 
@@ -264,7 +292,7 @@ esp_err_t do_http_update(const char *firmware_url)
         esp_http_client_fetch_headers(client);
 
     if (content_length < 0) {
-        ESP_LOGE(TAG, "Failed to fetch OTA HTTP headers");
+        ota_error("Failed to fetch OTA HTTP headers");
 
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
@@ -272,9 +300,7 @@ esp_err_t do_http_update(const char *firmware_url)
         return ESP_FAIL;
     }
 
-    ESP_LOGI(TAG,
-             "OTA image size: %d bytes",
-             content_length);
+    ESP_LOGI(TAG, "OTA image size: %d bytes", content_length);
 
     /*
      * Protect against an image larger than the OTA partition.
@@ -282,8 +308,8 @@ esp_err_t do_http_update(const char *firmware_url)
     if (content_length > 0 &&
         (size_t)content_length > update_partition->size) {
 
-        ESP_LOGE(TAG,
-                 "OTA image is too large for partition");
+        ota_error("image too large: %d > partition %lu",
+          content_length, (unsigned long)update_partition->size);
 
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
@@ -293,8 +319,7 @@ esp_err_t do_http_update(const char *firmware_url)
 
     int status = esp_http_client_get_status_code(client);
     if (status != 200) {
-        ESP_LOGE(TAG, "Unexpected HTTP status: %d", status); // current
-        ota_fail("Unexpected HTTP status", ESP_FAIL); // new
+        ota_error("http status %d", status);
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
         return ESP_FAIL;
@@ -336,11 +361,8 @@ esp_err_t do_http_update(const char *firmware_url)
             );
 
         if (read_len < 0) {
-
-            ESP_LOGE(TAG, "HTTP read failed");
-
+            ota_error("http read failed after %d bytes", total_read);
             esp_ota_abort(ota_handle);
-
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
 
@@ -369,24 +391,15 @@ esp_err_t do_http_update(const char *firmware_url)
         total_read += read_len;
     }
 
-    ESP_LOGI(TAG,
-             "OTA download complete: %d bytes",
-             total_read);
+    ESP_LOGI(TAG, "OTA download complete: %d bytes", total_read);
 
     /*
      * If the server supplied a Content-Length, make sure we
      * actually received the complete image.
      */
-    if (content_length > 0 &&
-        total_read != content_length) {
-
-        ESP_LOGE(TAG,
-                 "OTA download incomplete: received %d of %d bytes",
-                 total_read,
-                 content_length);
-
+    if (content_length > 0 && total_read != content_length) {
+        ota_error("download incomplete: %d of %d bytes", total_read, content_length);
         esp_ota_abort(ota_handle);
-
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
 
@@ -399,11 +412,7 @@ esp_err_t do_http_update(const char *firmware_url)
     err = esp_ota_end(ota_handle);
 
     if (err != ESP_OK) {
-
-        ESP_LOGE(TAG,
-                 "esp_ota_end failed: %s",
-                 esp_err_to_name(err));
-
+        ota_fail("esp_ota_end failed", err);
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
 
@@ -425,9 +434,7 @@ esp_err_t do_http_update(const char *firmware_url)
         return err;
     }
 
-    ESP_LOGI(TAG,
-             "Next boot partition set to: %s",
-             update_partition->label);
+    ESP_LOGI(TAG, "Next boot partition set to: %s", update_partition->label);
 
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
@@ -459,21 +466,4 @@ esp_err_t ota_manager_update(const char *firmware_url)
 
     ota_manager_end();   // only reached on failure; success restarts the device
     return err;
-}
-
-static ota_event_cb_t s_event_cb = NULL;
-
-void ota_manager_set_event_cb(ota_event_cb_t cb) { s_event_cb = cb; }
-
-void ota_manager_report(const char *event, const char *detail)
-{
-    if (s_event_cb) s_event_cb(event, detail ? detail : "");
-}
-
-static void ota_fail(const char *what, esp_err_t err)
-{
-    char detail[96];
-    snprintf(detail, sizeof(detail), "%s: %s", what, esp_err_to_name(err));
-    ESP_LOGE(TAG, "%s", detail);
-    ota_manager_report("ota_error", detail);
 }
