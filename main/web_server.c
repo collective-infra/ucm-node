@@ -254,15 +254,16 @@ httpd_handle_t web_server_start(web_server_mode_t mode)
 
     if (mode == WEB_SERVER_MODE_NORMAL) {
         httpd_uri_t root = { .uri = "/",     .method = HTTP_GET, .handler = root_handler };
-        httpd_uri_t data = { .uri = "/data", .method = HTTP_GET, .handler = data_handler };
         httpd_register_uri_handler(server, &root);
-        httpd_register_uri_handler(server, &data);
     } else {
         httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = redirect_to_setup };
         httpd_register_uri_handler(server, &root);
         app_wifi_prov_register_http(server);
         httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, not_found_redirect);
     }
+
+    httpd_uri_t data = { .uri = "/data", .method = HTTP_GET, .handler = data_handler };
+    httpd_register_uri_handler(server, &data);
 
     web_update_register(server);
 
