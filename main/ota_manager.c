@@ -433,6 +433,7 @@ static esp_err_t do_http_update(const char *firmware_url)
     }
 
     ESP_LOGI(TAG, "OTA image verified successfully");
+    ota_manager_report("ota_validation_success", "Image validated successfully.");
 
     /*
      * Select the newly written partition for the next boot.

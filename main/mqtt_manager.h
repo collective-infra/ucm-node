@@ -7,4 +7,3 @@ esp_err_t mqtt_manager_publish_node_info(sen54_data_t *data);
 esp_err_t mqtt_manager_publish_environment(sen54_data_t *data);
 esp_err_t mqtt_manager_publish_heartbeat(sen54_data_t *data);
 void mqtt_manager_publish_event(const char *event, const char *detail);
-#endif
