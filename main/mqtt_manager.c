@@ -74,7 +74,15 @@ static int64_t s_last_heartbeat_us = 0;
 // so this doesn't need to be reconfigured if the broker's IP changes --
 // relies on mDNS resolution being available on the network.
 
+#ifndef MQTT_USE_TLS
+#define MQTT_USE_TLS 0
+#endif
+
+#if MQTT_USE_TLS
+#define MQTT_BROKER_URI "mqtts://nyit-ucm.nycmesh.net:8883"
+#else
 #define MQTT_BROKER_URI "mqtt://nyit-ucm.nycmesh.net"
+#endif
 
 static const char *TAG = "MQTT_MANAGER";
 
@@ -525,6 +533,8 @@ esp_err_t mqtt_manager_start(const char *node_id)
         .session.last_will.msg_len = strlen(s_lwt_payload),
         .session.last_will.qos = 1,
         .session.last_will.retain = 1,
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+        .task.stack_size = 8192,
     };
 
     ota_manager_set_event_cb(mqtt_manager_publish_event);
