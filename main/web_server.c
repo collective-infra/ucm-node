@@ -29,6 +29,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "sen54_data.h"   // current_sensor_data -- the shared struct this server reads from
+#include "mqtt_manager.h"
 #include "web_update.h"
 #include "app_wifi_prov.h"
 #include "web_server.h"
@@ -235,6 +236,16 @@ static esp_err_t data_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t status_handler(httpd_req_t *req)
+{
+    char json[1024];
+    if (mqtt_manager_build_status_json(json, sizeof(json)) < 0) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "status too large");
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
 /**
  * Starts the one HTTP server used by the firmware. Routes depend on mode
  * (see table above); /update is available in both. Returns NULL on failure.
@@ -254,15 +265,19 @@ httpd_handle_t web_server_start(web_server_mode_t mode)
 
     if (mode == WEB_SERVER_MODE_NORMAL) {
         httpd_uri_t root = { .uri = "/",     .method = HTTP_GET, .handler = root_handler };
-        httpd_uri_t data = { .uri = "/data", .method = HTTP_GET, .handler = data_handler };
         httpd_register_uri_handler(server, &root);
-        httpd_register_uri_handler(server, &data);
     } else {
         httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = redirect_to_setup };
         httpd_register_uri_handler(server, &root);
         app_wifi_prov_register_http(server);
         httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, not_found_redirect);
     }
+
+    httpd_uri_t data = { .uri = "/data", .method = HTTP_GET, .handler = data_handler };
+    httpd_register_uri_handler(server, &data);
+
+    httpd_uri_t status = { .uri = "/status", .method = HTTP_GET, .handler = status_handler };
+    httpd_register_uri_handler(server, &status);
 
     web_update_register(server);
 

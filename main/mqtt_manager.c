@@ -47,6 +47,10 @@
 #include "ota_manager.h"
 #include "secrets.h"
 
+#include <time.h>
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_ota_ops.h"
 #include "mqtt_client.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"   // esp_get_free_heap_size(), used in the heartbeat payload
@@ -70,7 +74,15 @@ static int64_t s_last_heartbeat_us = 0;
 // so this doesn't need to be reconfigured if the broker's IP changes --
 // relies on mDNS resolution being available on the network.
 
+#ifndef MQTT_USE_TLS
+#define MQTT_USE_TLS 0
+#endif
+
+#if MQTT_USE_TLS
+#define MQTT_BROKER_URI "mqtts://nyit-ucm.nycmesh.net:8883"
+#else
 #define MQTT_BROKER_URI "mqtt://nyit-ucm.nycmesh.net"
+#endif
 
 static const char *TAG = "MQTT_MANAGER";
 
@@ -93,6 +105,115 @@ static char s_node_id[32];
 static char s_status_topic[64];
 static char s_lwt_payload[96];
 
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "power_on";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default:               return "other";
+    }
+}
+
+static volatile bool s_mqtt_connected = false;
+
+bool mqtt_manager_is_connected(void) { return s_mqtt_connected; }
+
+int mqtt_manager_build_status_json(char *buf, size_t size)
+{
+    // ---- Network: the interface lwIP is actually routing through ----
+    char ip[16] = "", mask[16] = "", gw[16] = "", dns1[16] = "", dns2[16] = "";
+    char mac[18] = "";
+    const char *ifname = "none";
+
+    esp_netif_t *netif = esp_netif_get_default_netif();
+    if (netif) {
+        const char *desc = esp_netif_get_desc(netif);
+        if (desc) ifname = desc;
+
+        esp_netif_ip_info_t info;
+        if (esp_netif_get_ip_info(netif, &info) == ESP_OK) {
+            snprintf(ip,   sizeof(ip),   IPSTR, IP2STR(&info.ip));
+            snprintf(mask, sizeof(mask), IPSTR, IP2STR(&info.netmask));
+            snprintf(gw,   sizeof(gw),   IPSTR, IP2STR(&info.gw));
+        }
+
+        esp_netif_dns_info_t dns;
+        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4) {
+            snprintf(dns1, sizeof(dns1), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        }
+        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_BACKUP, &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4) {
+            snprintf(dns2, sizeof(dns2), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        }
+
+        uint8_t m[6];
+        if (esp_netif_get_mac(netif, m) == ESP_OK) {
+            snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+                     m[0], m[1], m[2], m[3], m[4], m[5]);
+        }
+    }
+
+    // ---- Wi-Fi signal (null when the node is on Ethernet) ----
+    char rssi_s[8] = "null";
+    int channel = 0;
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        snprintf(rssi_s, sizeof(rssi_s), "%d", ap.rssi);
+        channel = ap.primary;
+    }
+
+    // ---- Clock ----
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    char utc[24];
+    strftime(utc, sizeof(utc), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    bool time_synced = tm.tm_year >= (2024 - 1900);
+
+    // ---- Firmware / OTA ----
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *next    = esp_ota_get_next_update_partition(NULL);
+
+    int n = snprintf(buf, size,
+        "{"
+        "\"node\":\"%s\","
+        "\"status\":\"online\","
+        "\"fw_commit_hash\":\"%s\","
+        "\"fw_build_time\":\"%s\","
+        "\"uptime_s\":%lld,"
+        "\"utc\":\"%s\",\"time_synced\":%s,"
+        "\"reset_reason\":\"%s\","
+        "\"partition\":\"%s\",\"ota_slot_bytes\":%lu,\"ota_busy\":%s,"
+        "\"free_heap\":%lu,\"min_free_heap\":%lu,\"largest_block\":%lu,"
+        "\"net\":{\"if\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\",\"netmask\":\"%s\","
+        "\"gateway\":\"%s\",\"dns1\":\"%s\",\"dns2\":\"%s\","
+        "\"rssi\":%s,\"channel\":%d},"
+        "\"mqtt\":{\"broker\":\"%s\",\"isConnected\":%s}"
+        "}",
+        s_node_id,
+        FW_COMMIT_HASH,
+        FW_BUILD_TIME,
+        (long long)(esp_timer_get_time() / 1000000),
+        utc, time_synced ? "true" : "false",
+        reset_reason_str(esp_reset_reason()),
+        running ? running->label : "?",
+        (unsigned long)(next ? next->size : 0),
+        ota_manager_is_busy() ? "true" : "false",
+        (unsigned long)esp_get_free_heap_size(),
+        (unsigned long)esp_get_minimum_free_heap_size(),
+        (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+        ifname, mac, ip, mask, gw, dns1, dns2, rssi_s, channel,
+        MQTT_BROKER_URI,
+        s_mqtt_connected ? "true" : "false");
+
+    return (n < 0 || (size_t)n >= size) ? -1 : n;
+}
 
 /**
  * @brief Publishes a retained "online" presence message for this node.
@@ -108,14 +229,16 @@ static char s_lwt_payload[96];
  */
 static void publish_online_status(void)
 {
-    char payload[192];
-    snprintf(payload, sizeof(payload),
-             "{\"node\":\"%s\",\"status\":\"online\","
-             "\"fw_commit_hash\":\"%s\",\"fw_build_time\":\"%s\"}",
-             s_node_id, FW_COMMIT_HASH, FW_BUILD_TIME);
+    char payload[1024];
+
+    if (mqtt_manager_build_status_json(payload, sizeof(payload)) < 0) {
+        ESP_LOGW(TAG, "Status report too large, publishing minimal status");
+        snprintf(payload, sizeof(payload),
+                 "{\"node\":\"%s\",\"status\":\"online\"}", s_node_id);
+    }
 
     esp_mqtt_client_publish(mqtt_client, s_status_topic, payload,
-                             0, /* qos */ 1, /* retain */ 1);
+                            0, /* qos */ 1, /* retain */ 1);
 }
 
 
@@ -154,6 +277,7 @@ static void ota_update_task(void *pvParameters)
         "http://nyit-ucm.nycmesh.net/ota/ucm-node.bin";
     
     ESP_LOGI(TAG, "OTA task started");
+    mqtt_manager_publish_event("ota_started", firmware_url);
 
     esp_err_t ota_result =
         ota_manager_update(firmware_url);
@@ -177,6 +301,7 @@ static void mqtt_event_handler(void *handler_args,
     switch ((esp_mqtt_event_id_t)event_id) {
 
     case MQTT_EVENT_CONNECTED:
+        s_mqtt_connected = true;
         ESP_LOGI(TAG, "MQTT connected");
 
         char topic[64];
@@ -207,8 +332,22 @@ static void mqtt_event_handler(void *handler_args,
         ESP_LOGI(TAG, "Subscribed to %s", topic);
 
         publish_online_status();
+
+        static bool s_boot_reported = false;
+        if (!s_boot_reported) {
+            s_boot_reported = true;
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%s, %s",
+                    reset_reason_str(esp_reset_reason()),
+                    esp_ota_get_running_partition()->label);
+            mqtt_manager_publish_event("boot", detail);
+        }
         break;
 
+    case MQTT_EVENT_DISCONNECTED:
+        s_mqtt_connected = false;
+        ESP_LOGW(TAG, "MQTT disconnected");
+        break;
 
     case MQTT_EVENT_DATA:
 
@@ -236,10 +375,12 @@ static void mqtt_event_handler(void *handler_args,
                 provision_command,
                 provision_command_len) == 0) {
 
-            ESP_LOGW(TAG, "Provision command received");
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "Provision command ignored: update in progress");
+                mqtt_manager_publish_event("provision", "command ignored: update in progress");
             } else {
+                ESP_LOGW(TAG, "Provision command received");
+                mqtt_manager_publish_event("provision", "command received");
                 app_wifi_prov_reset_credentials();
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 esp_restart();
@@ -267,7 +408,9 @@ static void mqtt_event_handler(void *handler_args,
 
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "OTA command ignored: update in progress");
+                mqtt_manager_publish_event("ota_command", "ignored: update already in progress");
             } else {
+                mqtt_manager_publish_event("ota_command", "accepted");
                 BaseType_t task_result =
                 xTaskCreate(
                     ota_update_task,
@@ -301,14 +444,36 @@ static void mqtt_event_handler(void *handler_args,
                 restart_command,
                 restart_command_len) == 0) {
 
-            ESP_LOGW(TAG, "Restart command received");
-
             if (ota_manager_is_busy()) {
                 ESP_LOGW(TAG, "Restart command ignored: update in progress");
+                mqtt_manager_publish_event("restart", "command ignored: update in progress");
             } else {
+                ESP_LOGW(TAG, "Restart command received");
+                mqtt_manager_publish_event("restart", "command received");
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 esp_restart();
             }
+        }
+
+        /*
+        * ---------------------------------------------------------
+        * GET STATUS COMMAND
+        * ---------------------------------------------------------
+        */
+
+        static const char *getStatus_command =
+            "{\"command\":\"getStatus\"}";
+
+        size_t getStatus_command_len =
+            strlen(getStatus_command);
+
+        if (event->data_len == getStatus_command_len &&
+            memcmp(event->data,
+                getStatus_command,
+                getStatus_command_len) == 0) {
+
+            ESP_LOGI(TAG, "getStatus command received");
+            publish_online_status();
         }
 
         break;
@@ -368,7 +533,11 @@ esp_err_t mqtt_manager_start(const char *node_id)
         .session.last_will.msg_len = strlen(s_lwt_payload),
         .session.last_will.qos = 1,
         .session.last_will.retain = 1,
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+        .task.stack_size = 8192,
     };
+
+    ota_manager_set_event_cb(mqtt_manager_publish_event);
 
     mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
 
@@ -577,4 +746,19 @@ esp_err_t mqtt_manager_publish_heartbeat(sen54_data_t *data)
     ESP_LOGI(TAG, "Heartbeat: %s", payload);
 
     return ESP_OK;
+}
+
+void mqtt_manager_publish_event(const char *event, const char *detail)
+{
+    if (!mqtt_client) return;
+
+    char topic[64];
+    char payload[224];
+    snprintf(topic, sizeof(topic), "ucm/node-%s/event", s_node_id);
+    snprintf(payload, sizeof(payload),
+             "{\"node\":\"%s\",\"event\":\"%s\",\"detail\":\"%s\",\"uptime_s\":%lld}",
+             s_node_id, event, detail ? detail : "",
+             (long long)(esp_timer_get_time() / 1000000));
+
+    esp_mqtt_client_publish(mqtt_client, topic, payload, 0, 1, 1);
 }

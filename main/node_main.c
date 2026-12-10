@@ -441,6 +441,8 @@ void app_main(void)
             sizeof(current_sensor_data.node_id)
         );
 
+        ota_manager_set_node_id(current_sensor_data.node_id);
+
         ESP_LOGI(TAG, "Node ID: %s", current_sensor_data.node_id);
 
         // Note: MQTT startup/publish is only attempted here, inside the
