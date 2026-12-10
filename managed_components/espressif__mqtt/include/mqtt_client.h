@@ -13,6 +13,7 @@
 #include "esp_err.h"
 #include "esp_event.h"
 #include "esp_transport.h"
+#include "esp_crt_bundle.h"
 #ifdef CONFIG_MQTT_PROTOCOL_5
 #include "mqtt5_client.h"
 #endif
