@@ -301,7 +301,7 @@ static void mqtt_event_handler(void *handler_args,
     switch ((esp_mqtt_event_id_t)event_id) {
 
     case MQTT_EVENT_CONNECTED:
-        s_mqtt_connected = false;
+        s_mqtt_connected = true;
         ESP_LOGI(TAG, "MQTT connected");
 
         char topic[64];
